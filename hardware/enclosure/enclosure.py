@@ -53,6 +53,12 @@ class Params:
     # 採用している 60mm ボタン (12V LED, マイクロスイッチ付き) の取付穴は 23.5mm。
     # 3D プリントの穴は少し小さく仕上がるので 0.5mm 大きくしている。別のボタンを使うときは実物を測って合わせる。
     button_hole_d: float = 24.0
+    # ボタンの裏には、回らないようにする出っ張りが 2 本ある (実物を測った値: 直径 4mm,
+    # 中心どうしの間 37.7mm, ボタンの中心をはさんで向かい合わせ, 高さは天板の厚さと同じ 3mm)。
+    # これを通す穴を天板にあける。取付穴と同じく、穴は 0.5mm 大きくしている
+    button_peg_pitch: float = 37.7  # 2 本の出っ張りの中心どうしの間
+    button_peg_hole_d: float = 4.5  # 出っ張りを通す穴の直径
+    button_peg_angle: float = 0.0  # 2 本を並べる向き (0 = 左右, 90 = 前後)
 
     # ---- ランプ (中央に WS2812B 7 連丸型基板 + 乳白の半球カバー) ----
     cover_od: float = 68.0  # 半球カバーのふちの外径 (購入品は 68mm。届いたら測って合わせる)
@@ -184,6 +190,13 @@ def lamp_hole(p: Params, height: float) -> Part:
     return hole
 
 
+def button_peg_positions(x: float, y: float, p: Params) -> list[tuple[float, float]]:
+    """ボタン (中心 x, y) の回り止めの出っ張り 2 本の中心"""
+    a = math.radians(p.button_peg_angle)
+    dx, dy = math.cos(a) * p.button_peg_pitch / 2, math.sin(a) * p.button_peg_pitch / 2
+    return [(x - dx, y - dy), (x + dx, y + dy)]
+
+
 def top_plate(
     size: tuple[float, float, float],
     buttons: list[tuple[float, float]],
@@ -202,6 +215,9 @@ def top_plate(
 
     for x, y in buttons:
         plate -= Pos(x, y, -1) * Cylinder(p.button_hole_d / 2, t + 2, align=MIN)
+        # ボタンの裏の回り止めの出っ張り 2 本を通す穴 (ボタンのふちに隠れる)
+        for px, py in button_peg_positions(x, y, p):
+            plate -= Pos(px, py, -1) * Cylinder(p.button_peg_hole_d / 2, t + 2, align=MIN)
 
     for x, y in lamps:
         plate += Pos(x, y, t) * lamp_seat(p)
