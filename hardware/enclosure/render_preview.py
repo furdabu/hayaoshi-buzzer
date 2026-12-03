@@ -170,6 +170,17 @@ def led_board(p: enc.Params) -> Part:
     return board
 
 
+PAW = (0.97, 0.97, 0.95)  # 肉球のくぼみにはめ込む部品 (白で印刷した場合)
+
+
+def paw_inlays(size: tuple, paws: list, p: enc.Params) -> list:
+    """プレビュー用: はめ込む肉球を、奥の壁のくぼみに入れた位置に置く"""
+    if p.paw_width <= 0:
+        return []
+    _, d, _ = size
+    return [(Pos(x, d / 2 - p.paw_depth + p.paw_inlay_t, z) * Rot(90, 0, 0) * enc.paw_inlay(p), PAW, 1.0) for x, z in paws]
+
+
 def child_assembly(p: enc.Params):
     w, d, h = enc.CHILD_SIZE
     top_z = h
@@ -182,7 +193,7 @@ def child_assembly(p: enc.Params):
         (rim, (0.15, 0.15, 0.15), 1.0),
         (cap, (0.95, 0.20, 0.15), 1.0),
         (Pos(lx, ly, top_z + p.plate_t) * pc_cover(p), COVER, 1.0),
-    ]
+    ] + paw_inlays(enc.CHILD_SIZE, enc.CHILD_PAWS, p)
 
 
 def master_assembly(p: enc.Params):
@@ -200,7 +211,7 @@ def master_assembly(p: enc.Params):
     # 中央のランプ
     for lx, ly in enc.MASTER_LAMPS:
         items.append((Pos(lx, ly, top_z + p.plate_t) * pc_cover(p), COVER, 1.0))
-    return items
+    return items + paw_inlays(enc.MASTER_SIZE, enc.MASTER_PAWS, p)
 
 
 def box_at(x: float, y: float, z: float, sx: float, sy: float, sz: float) -> Part:
@@ -216,21 +227,22 @@ BUTTON_BODY = (0.60, 0.20, 0.20)
 
 
 def child_inside(p: enc.Params):
-    """子機の中身の配置例 (天板を外して上から見た図)"""
+    """子機の中身の配置例 (天板を外して上から見た図)。
+    充電口と電源ボタンは手前 (ボタンを押す人の側) の壁、電池は右の壁沿い"""
     w, d, h = enc.CHILD_SIZE
     f = p.floor
     cx, cy = enc.CHILD_CELLS["center"]
-    wall_y = d / 2 - p.wall
+    wall_y = -d / 2 + p.wall  # 手前の壁の内側の面
     bx, by = enc.CHILD_BUTTON
     return [
         (enc.child_base(p), GRAY_DARK, 1.0),
         (box_at(cx, cy, f, p.child_holder_w - 0.5, 77, 20), BATTERY, 1.0),  # 18650 電池ボックス (1 本用)
-        (box_at(enc.CHILD_CHARGER_X, wall_y - 14.5, f + p.charger_ledge_h, 17, 28, 1.2), BOARD, 1.0),
-        (Pos(enc.CHILD_POWER_X, wall_y - 14, p.power_button_z) * Rot(90, 0, 0) * Cylinder(9, 28), METAL, 1.0),
-        (box_at(5, 18, f, 17, 36, 6), BOOST, 1.0),  # MT3608 (5V)
-        (box_at(5, 62, f, 17, 36, 6), BOOST, 1.0),  # MT3608 (12V, ボタン LED 用)
-        (box_at(38, -45, f, 21, 17.5, 6), BOARD, 1.0),  # XIAO ESP32C6 (アンテナを右の壁へ向ける)
-        (box_at(35.7, 21, f, 33, 51, 5), HUB, 1.0),  # 中継基板 (注文した基板の大きさ 51 x 33mm。ストリップ基板はこれより小さい)
+        (box_at(enc.CHILD_CHARGER_X, wall_y + 14.5, f + p.charger_ledge_h, 17, 28, 1.2), BOARD, 1.0),
+        (Pos(enc.CHILD_POWER_X, wall_y + 14, p.power_button_z) * Rot(90, 0, 0) * Cylinder(9, 28), METAL, 1.0),
+        (box_at(14.5, 2, f, 17, 36, 6), BOOST, 1.0),  # MT3608 (5V)。電池のすぐ左に、たてに 2 個並べる
+        (box_at(14.5, 40, f, 17, 36, 6), BOOST, 1.0),  # MT3608 (12V, ボタン LED 用)
+        (box_at(-38, -45, f, 21, 17.5, 6), BOARD, 1.0),  # XIAO ESP32C6 (アンテナを左の壁へ向ける)
+        (box_at(-24.6, 29, f, 55.2, 57.7, 5), HUB, 1.0),  # 中継基板 (注文した基板 r3 の大きさ 55.2 x 57.7mm。ストリップ基板はこれより小さい)
         (Pos(bx, by, h - 40) * Cylinder(15, 40, align=enc.MIN), BUTTON_BODY, 1.0),  # ボタンの胴体
     ]
 
@@ -248,11 +260,12 @@ def master_inside(p: enc.Params):
         (Pos(wall_x - 23, enc.MASTER_POWER_Y, p.power_button_z) * Rot(0, 90, 0) * Cylinder(11, 46), METAL, 1.0),  # 電源ボタン (LA16)
         (box_at(83, -43, f, 28, 55, 10), BOARD, 1.0),  # ESP32
         (box_at(-88, -50, f, 21, 21, 8), BOARD, 1.0),  # DFPlayer
-        (box_at(24, 20, f, 52, 48, 5), HUB, 1.0),  # 中継基板 (注文した基板の大きさ 52 x 48mm。ストリップ基板はこれより小さい)
+        (box_at(20.5, 20.2, f, 70.5, 70.4, 5), HUB, 1.0),  # 中継基板 (注文した基板 r3 の大きさ 70.5 x 70.4mm。ストリップ基板はこれより小さい)
         (box_at(5, -30, f, 36, 17, 6), BOOST, 1.0),  # MT3608 (5V)
         (box_at(5, -55, f, 36, 17, 6), BOOST, 1.0),  # MT3608 (12V, ボタン LED 用)
         (Pos(0, d / 2 - p.wall - 8, h / 2) * Rot(90, 0, 0) * Cylinder(20, 16), METAL, 1.0),  # スピーカー
-        (box_at(0, -d / 2 + p.wall + 4, h / 2 - 12, 42, 8, 24), BOARD, 1.0),  # 4 桁表示
+        # 4 桁表示の基板。表を、窓のまわりの受け (壁から display_standoff) に当てる
+        (box_at(0, -d / 2 + p.wall + p.display_standoff + 3.5, h / 2 - 12, 42, 7, 24), BOARD, 1.0),
     ]
     for bx, by in enc.MASTER_BUTTONS:
         items.append((Pos(bx, by, h - 40) * Cylinder(15, 40, align=enc.MIN), BUTTON_BODY, 1.0))
@@ -281,6 +294,9 @@ def main() -> None:
     render(master_assembly(p), out / "master.png", 28, -58, "Master unit")
     render(lamp_section(p), out / "lamp_section.png", 12, 90, "Lamp section")
     render(child_inside(p), out / "child_inside.png", 62, -70, "Child unit - inside")
+    # 奥 (ランプ側 = 見る人の側) から見た図。肉球のもようが見える
+    render(child_assembly(p), out / "child_back.png", 18, 112, "Child unit - lamp side")
+    render(master_assembly(p), out / "master_back.png", 20, 108, "Master unit - lamp side")
     render(master_inside(p), out / "master_inside.png", 62, -65, "Master unit - inside")
 
 

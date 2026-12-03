@@ -4,6 +4,7 @@
     python enclosure.py            # ../stl と ../step に全パーツを出力
     python enclosure.py display_mount_test       # 試し刷り用の部品 (名前を書いたときだけ出力)
     python enclosure.py display_rests_retrofit   # v1 の親機の箱に後から貼る受け (同上)
+    python enclosure.py paw_test                 # 肉球のはまり具合を試す部品 (同上)
 
 寸法は下の Params を書き換えると全パーツに反映されます。
 手持ちのボタンや半球カバーに合わせて、まず button_hole_d と cover_od を確認してください。
@@ -23,6 +24,7 @@ from build123d import (
     Box,
     Cone,
     Cylinder,
+    Ellipse,
     Part,
     Plane,
     Polygon,
@@ -123,15 +125,25 @@ class Params:
     display_retrofit_frame_t: float = 0.6  # 4 つの受けをつなぐ枠の厚さ
     display_retrofit_frame_w: float = 2.0  # 枠の線の幅
 
+    # --- 肉球のもよう: 奥 (ランプ側) の壁に彫るくぼみと、そこにはめ込む別の色の部品 (paw_inlay) ---
+    paw_width: float = 34.0  # 肉球の全体の幅。0 にすると、くぼみを作らない
+    paw_depth: float = 1.0  # くぼみの深さ (壁の厚さ 2.4mm のうち)
+    paw_fit: float = 0.2  # はめ込む部品を、くぼみより片側これだけ小さくする (きつければ大きく、ゆるければ小さく)
+    paw_inlay_t: float = 1.0  # はめ込む部品の厚さ (くぼみの深さと同じなら、壁と同じ高さになる)
+
 
 # 子機の箱: 幅 x 奥行き x 高さ (天板を除く)
 CHILD_SIZE = (110.0, 180.0, 60.0)
 CHILD_BUTTON = (0.0, -42.0)
 CHILD_LAMP = (0.0, 45.0)
-# 電源まわりの配置 (電池は左の壁沿い, 充電口と電源ボタンは背面)
-CHILD_CELLS = dict(center=(-39.5, -10.0), axis="y", holder="child")
-CHILD_CHARGER_X = -22.0  # 背面の壁での充電口の位置
-CHILD_POWER_X = 24.0  # 背面の壁での電源ボタンの位置
+# 電源まわりの配置 (電池は右の壁沿い, 充電口と電源ボタンは手前 = ボタンを押す人の側の壁)。
+# 奥 = ランプ側の壁は、見る人に向く面なので穴をあけない。
+# 前の版は充電口と電源ボタンが奥の壁にあった。箱の形そのものは、前の版を 180° 回したものと同じ
+# (ふたは四隅のネジ穴が対称なので、前の版の箱にも逆向きに付けられる)
+CHILD_CELLS = dict(center=(39.5, 10.0), axis="y", holder="child")
+CHILD_CHARGER_X = 22.0  # 手前の壁での充電口の位置
+CHILD_POWER_X = -24.0  # 手前の壁での電源ボタンの位置
+CHILD_PAWS = [(0.0, 30.0)]  # 奥の壁の肉球の真ん中: (左右の位置, 箱の底からの高さ)
 
 # 親機の箱
 MASTER_SIZE = (210.0, 160.0, 60.0)
@@ -148,6 +160,7 @@ SPEAKER_SLOTS = (7, 2.6, 30.0, 5.2)  # 本数, 幅, 高さ, 間隔
 MASTER_CELLS = dict(center=(-55.0, 17.6), axis="x", holder="master")
 MASTER_CHARGER_Y = 0.0  # 右の壁での充電口の位置
 MASTER_POWER_Y = 40.0  # 右の壁での電源ボタンの位置
+MASTER_PAWS = [(-62.0, 30.0), (62.0, 30.0)]  # 奥の壁の肉球 (スピーカーの穴の左右)
 
 
 # ---------------------------------------------------------------------------
@@ -346,6 +359,70 @@ def display_rests(p: Params) -> Part:
     return rests
 
 
+def convex_hull(points: list) -> list:
+    """点の集まりを外側からぐるっと囲む多角形 (反時計回り)"""
+    pts = sorted(set(points))
+
+    def cross(o, a, b):
+        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+
+    lower: list = []
+    upper: list = []
+    for q in pts:
+        while len(lower) >= 2 and cross(lower[-2], lower[-1], q) <= 0:
+            lower.pop()
+        lower.append(q)
+    for q in reversed(pts):
+        while len(upper) >= 2 and cross(upper[-2], upper[-1], q) <= 0:
+            upper.pop()
+        upper.append(q)
+    return lower[:-1] + upper[:-1]
+
+
+def paw_shapes(width: float, shrink: float = 0.0) -> list:
+    """肉球の 5 つの形 (大きな 1 個 + 指 4 個) を、平らな面として返す。
+    原点は肉球の真ん中、+y が上。width は全体の幅。shrink だけ内側に細らせる (はめ込む部品用)"""
+    s = width / 0.95  # 下の数字は、全体の幅が 0.95 になる割合で書いてある
+    shapes = []
+    # 大きな 1 個: 3 つの円を包む、角の丸い三角
+    pts = []
+    for (cx, cy), r in (((0.0, -0.05), 0.17), ((-0.17, -0.30), 0.15), ((0.17, -0.30), 0.15)):
+        r = r * s - shrink
+        for k in range(96):
+            a = 2 * math.pi * k / 96
+            pts.append((round(cx * s + r * math.cos(a), 4), round(cy * s + r * math.sin(a), 4)))
+    shapes.append(Polygon(*convex_hull(pts), align=None))
+    # 指 4 個: だ円 (内側の 2 本は少し、外側の 2 本は大きく外へかたむける)
+    for (cx, cy), rx, ry, angle in (
+        ((-0.15, 0.33), 0.105, 0.14, 8), ((0.15, 0.33), 0.105, 0.14, -8),
+        ((-0.37, 0.12), 0.095, 0.13, 25), ((0.37, 0.12), 0.095, 0.13, -25),
+    ):
+        shapes.append(Pos(cx * s, cy * s) * Rot(0, 0, angle) * Ellipse(rx * s - shrink, ry * s - shrink))
+    return shapes
+
+
+def paw_cuts(size: tuple[float, float, float], paws: list, p: Params) -> Part:
+    """奥の壁に、外から paw_depth だけ肉球を彫るための形。paws = [(左右の位置, 箱の底からの高さ)]"""
+    _, d, _ = size
+    flat = Part()
+    for face in paw_shapes(p.paw_width):
+        flat += extrude(face, amount=p.paw_depth + 0.5)
+    cuts = Part()
+    for x, z in paws:
+        # 平らに作った形 (厚みが +z) を壁に立てる: (x, y, z) → (x, -z, y)。壁の外へ 0.5mm はみ出させて彫る
+        cuts += Pos(x, d / 2 + 0.5, z) * Rot(90, 0, 0) * flat
+    return cuts
+
+
+def paw_inlay(p: Params) -> Part:
+    """肉球のくぼみにはめ込む部品 (5 個組)。箱とちがう色で印刷して、もようにする。
+    肉球の並びのまま平らに置いてあるので、この向きで印刷する。子機に 1 組、親機に 2 組"""
+    inlay = Part()
+    for face in paw_shapes(p.paw_width, p.paw_fit):
+        inlay += extrude(face, amount=p.paw_inlay_t)
+    return inlay
+
+
 def cell_rails(p: Params, holder_w: float, axis: str) -> Part:
     """電池ボックスを両側から挟むレール。axis = 電池の向き"""
     gap = holder_w + 0.6
@@ -396,10 +473,14 @@ def battery_features(
 # ---------------------------------------------------------------------------
 def child_base(p: Params) -> Part:
     body = base_box(CHILD_SIZE, p)
-    # 背面: Type-C 充電口と電源ボタン / 左の壁沿い: 電池
-    return battery_features(
-        body, CHILD_SIZE, CHILD_CELLS, "+y", CHILD_CHARGER_X, "+y", CHILD_POWER_X, p
+    # 手前の壁: Type-C 充電口と電源ボタン / 右の壁沿い: 電池
+    body = battery_features(
+        body, CHILD_SIZE, CHILD_CELLS, "-y", CHILD_CHARGER_X, "-y", CHILD_POWER_X, p
     )
+    # 奥の壁 (ランプ側): 肉球のくぼみ
+    if p.paw_width > 0:
+        body -= paw_cuts(CHILD_SIZE, CHILD_PAWS, p)
+    return body
 
 
 def child_top(p: Params) -> Part:
@@ -421,9 +502,13 @@ def master_base(p: Params) -> Part:
         x = (i - (n - 1) / 2) * pitch
         body -= wall_cutout_y(x, d / 2 - p.wall / 2, h / 2, sw, sh, p)
     # 右の壁: Type-C 充電口と電源ボタン / 左奥: 電池 3 本
-    return battery_features(
+    body = battery_features(
         body, MASTER_SIZE, MASTER_CELLS, "+x", MASTER_CHARGER_Y, "+x", MASTER_POWER_Y, p
     )
+    # 奥の壁 (ランプ側): 肉球のくぼみ (スピーカーのスリットの左右)
+    if p.paw_width > 0:
+        body -= paw_cuts(MASTER_SIZE, MASTER_PAWS, p)
+    return body
 
 
 def master_top(p: Params) -> Part:
@@ -467,17 +552,32 @@ def display_rests_retrofit(p: Params) -> Part:
     return part
 
 
+def paw_test(p: Params) -> Part:
+    """試し刷り用: 子機の箱から、肉球のまわりの壁と床だけを切り出したもの。
+    箱の本体を印刷する前に、はめ込む部品 (paw_inlay) がくぼみに合うかを確かめる。箱と同じ向き (床が下) で印刷する。"""
+    _, d, _ = CHILD_SIZE
+    x, z = CHILD_PAWS[0]
+    half = p.paw_width / 2 + 6
+    depth = p.wall + 16
+    height = z + p.paw_width * 0.5 + 5
+    keep = Pos(x, d / 2 - depth / 2, 0) * Box(2 * half, depth, height, align=MIN)
+    # 切り出したあと、肉球が真ん中、壁の外の面が y = 0 に来るように動かす
+    return Pos(-x, -d / 2, 0) * (child_base(p) & keep)
+
+
 PARTS = {
     "child_base": child_base,
     "child_top": child_top,
     "master_base": master_base,
     "master_top": master_top,
     "lamp_dome": lamp_dome,
+    "paw_inlay": paw_inlay,
 }
 # 必要な人だけが使う部品。名前を書いたときだけ出力する (python enclosure.py display_mount_test)
 EXTRA_PARTS = {
     "display_mount_test": display_mount_test,
     "display_rests_retrofit": display_rests_retrofit,
+    "paw_test": paw_test,
 }
 
 
