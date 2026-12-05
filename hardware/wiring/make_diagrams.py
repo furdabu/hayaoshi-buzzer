@@ -30,6 +30,7 @@ NET = {
     "gnd": ("#212529", "黒"),
     "5v": ("#f08c00", "橙"),
     "led5": ("#d9480f", "橙"),
+    "mcu5": ("#fd7e14", "橙"),
     "12v": ("#c2255c", "桃"),
     "data": ("#2f9e44", "緑"),
     "btn": ("#1971c2", "青"),
@@ -73,8 +74,17 @@ ROW_INFO = {
     16: ("音 送信 出口", "ser"),
     17: ("音 受信 出口", "ser2"),
 }
-ROWS_CHILD = 11
+# 12 行は、子機用と親機用で役割がちがう (子機用: マイコンの 5V / 親機用: GND)
+ROW_INFO_CHILD = {12: ("マイコンの 5V", "mcu5")}
+ROWS_CHILD = 12
 ROWS_MASTER = 17
+
+
+def row_info(master: bool) -> dict:
+    """その基板の 行番号: (呼び名, 色)"""
+    if master:
+        return ROW_INFO
+    return {**{r: v for r, v in ROW_INFO.items() if r <= ROWS_CHILD}, **ROW_INFO_CHILD}
 
 
 @dataclass
@@ -84,6 +94,7 @@ class Part:
     label: str
     pins: list  # [(ピン名, 列, 行)]
     master_only: bool = False
+    child_only: bool = False
 
 
 PARTS = [
@@ -97,6 +108,11 @@ PARTS = [
     Part("Di", "diode", "1N4001", [("K", "i", 6), ("A", "i", 9)]),
     Part("Rt", "res", "100kΩ", [("1", "d", 10), ("2", "d", 7)]),
     Part("R330", "res", "330Ω", [("1", "e", 8), ("2", "e", 11)]),
+    # 子機だけ: 5V の行からマイコン (XIAO) の 5V ピンへ行く途中のダイオード。
+    # XIAO の 5V ピンは USB の 5V と直結なので、これがないと、電源 ON のまま USB を挿したときに
+    # 昇圧モジュールの 5.1V がパソコンの USB 端子へ逆流する。
+    # 親機 (ESP32-DevKitC) には、同じ働きのダイオードがボードの中に入っているので付けない
+    Part("Dm", "diode", "1N4001", [("K", "g", 12), ("A", "g", 9)], child_only=True),
     Part("Cdf", "ecap", "1000µF", [("+", "h", 10), ("-", "h", 12)], True),
     Part("J2", "jumper", "", [("1", "n", 4), ("2", "n", 12)], True),
     Part("Rtx", "res", "1kΩ", [("1", "c", 13), ("2", "c", 16)], True),
@@ -136,7 +152,7 @@ CHILD_WIRES = [
     Wire(9, "gnd", H(4, "R"), ("mt12", "VIN-")),
     Wire(10, "5v", ("mt5", "VOUT+"), H(9, "L")),
     Wire(11, "gnd", ("mt5", "VOUT-"), H(4, "L")),
-    Wire(12, "5v", H(9, "R"), ("esp", "5V")),
+    Wire(12, "mcu5", H(12, "R"), ("esp", "5V")),
     Wire(13, "gnd", H(3, "R"), ("esp", "GND")),
     Wire(14, "sense", ("esp", "D0"), H(7, "R")),
     Wire(15, "data", ("esp", "D2"), H(8, "R")),
@@ -225,7 +241,8 @@ EXPECTED_CHILD = [
     {"psw.SW2", "mt5.VIN+", "mt12.VIN+", "Rt.1"},
     {"tp.OUT-", "mt5.VIN-", "mt5.VOUT-", "mt12.VIN-", "esp.GND", "led.GND", "btn.COM", "psw.LED-",
      "Ce.-", "Q.E", "R10k.2", "Rb.2", "Cc.2", "J1.1", "J1.2"},
-    {"mt5.VOUT+", "esp.5V", "psw.LED+", "Di.A"},
+    {"mt5.VOUT+", "psw.LED+", "Di.A", "Dm.A"},
+    {"Dm.K", "esp.5V"},
     {"Di.K", "Ce.+", "led.PWR"},
     {"esp.D2", "R330.1"},
     {"R330.2", "led.IN"},
@@ -270,7 +287,7 @@ INTERNAL_MASTER = [("esp.GND_A", "esp.GND_B")]
 
 
 def parts_for(master: bool) -> list:
-    return [p for p in PARTS if master or not p.master_only]
+    return [p for p in PARTS if not (p.child_only if master else p.master_only)]
 
 
 def verify(name: str, wires: list, master: bool, expected: list, internal=()) -> None:
@@ -447,8 +464,9 @@ class Mod:
 class Hub:
     """中継基板。行ごとに、左右につながる線の数だけ端子を並べる"""
 
-    def __init__(self, rows: int, wires: list):
+    def __init__(self, rows: int, wires: list, master: bool):
         self.rows, self.x, self.y, self.w = rows, 0.0, 0.0, 230.0
+        self.info = row_info(master)
         self.ends: dict = {}  # (行, 側) -> [線番号]
         for w in wires:
             for end in (w.a, w.b):
@@ -478,7 +496,7 @@ class Hub:
         s.text(self.x + self.w / 2, self.y + 35, "□ の数字 = 行の番号", 12, "#e3fafc", "middle")
         for r in range(1, self.rows + 1):
             top, h = self.row_top(r), self.row_h[r]
-            name, net = ROW_INFO[r]
+            name, net = self.info[r]
             on = r in active_rows
             fill = tint(NET[net][0]) if (net and on) else "#f1f3f5"
             s.rect(self.x + 8, top + 2, self.w - 16, h - 4, fill, "#ced4da", 1, 5)
@@ -557,8 +575,9 @@ def route_channel(items: list, x0: float, x1: float, seed: int) -> dict:
 class Pictorial:
     def __init__(self, title: str, left: list, right: list, wires: list, rows: int):
         self.title, self.left, self.right, self.wires = title, left, right, wires
+        self.master = wires is MASTER_WIRES
         self.mods = {m.key: m for m in left + right}
-        self.hub = Hub(rows, wires)
+        self.hub = Hub(rows, wires, self.master)
         n_l = sum(1 for w in wires if self.chan(w) == "L")
         n_r = len(wires) - n_l
         chan_l, chan_r = 76 + 14 * (n_l - 1), 76 + 14 * (n_r - 1)
@@ -763,7 +782,7 @@ def draw_board(path: Path, title: str, wires: list, master: bool) -> dict:
         s.text(ox + ci * P, oy - P * 1.08, c, 14, "#495057", "middle", "bold")
     for r in range(1, rows + 1):
         y = oy + (r - 1) * P
-        name, net = ROW_INFO[r]
+        name, net = row_info(master)[r]
         s.rect(ox - P * 0.45, y - 8, (len(COLS) - 1) * P + P * 0.9, 16, "#d9a45b" if net or r == 1 else "#d8ccb4", "none", 0, 8,
                'opacity="0.55"')
         s.rownum(ox - P * 1.35, y, r, tint(NET[net][0], 0.7) if net else "#ffffff", 22)
@@ -1029,7 +1048,7 @@ TOP_PLATE = {"led", "btn", "ok", "ng"}  # 天板に付く部品。天板を開�
 def end_text(pic: Pictorial, w: Wire, end: tuple, holes: dict) -> str:
     if end[0] == "hub":
         row = end[1]
-        return f"中継基板の **{w.num} 番の穴** ({row} 行: {ROW_INFO[row][0]})"
+        return f"中継基板の **{w.num} 番の穴** ({row} 行: {row_info(pic.master)[row][0]})"
     m = pic.mods[end[0]]
     key = end[1].split("#")[0]
     label = next(lb for k, lb in m.pins if k == key).replace("＋", "+")
@@ -1058,14 +1077,15 @@ def step_table(pic: Pictorial, nums, holes: dict) -> str:
     return "\n".join(rows)
 
 
-PART_ORDER = ["R1k", "R10k", "Rb", "Rt", "R330", "Rtx", "Rrx", "J1", "J2", "Di", "Cc", "Q", "Ce", "Cdf"]
+PART_ORDER = ["R1k", "R10k", "Rb", "Rt", "R330", "Rtx", "Rrx", "J1", "J2", "Di", "Dm", "Cc", "Q", "Ce", "Cdf"]
 # 部品: (名前, 注文した基板での注意, ストリップ基板での注意)
 PART_TEXT = {
     "J1": ("ジャンパー (切り落とした抵抗の足で作る)", "", "コの字に曲げて挿す"),
     "R1k": ("抵抗 1kΩ", "", ""), "R10k": ("抵抗 10kΩ", "", ""), "Rb": ("抵抗 100kΩ", "", ""), "Rt": ("抵抗 100kΩ", "", ""),
     "R330": ("抵抗 330Ω", "", ""),
     "Di": ("ダイオード 1N4001", "**帯のある側を、3 本線が印刷されている側へ**", "**帯のある側を 6 行へ**"),
-    "Cc": ("セラミックコンデンサ 0.1µF (印字 104)", "向きなし。足を少し広げて挿す", "向きなし。足を少し広げて挿す"),
+    "Dm": ("ダイオード 1N4001", "**帯のある側を、3 本線が印刷されている側へ**", "**帯のある側を 12 行へ**"),
+    "Cc": ("セラミックコンデンサ 0.1µF (印字 104)", "", "向きなし。足を少し広げて挿す"),
     "Q": ("トランジスタ 2SC1815", "**印字のある平らな面を、二重線が印刷されている側へ**。足を広げて 3 つの穴に",
           "**印字のある平らな面を右 (n 列側) へ**。足を広げて 3 つの穴に"),
     "Ce": ("電解コンデンサ 1000µF", "**長い足を `+` の印の穴へ**", "**長い足 (＋) を 6 行、帯のある側 (−) を 4 行へ**"),
@@ -1086,7 +1106,7 @@ def parts_table() -> str:
             continue
         i += 1
         name, note, _strip = PART_TEXT[key]
-        rows.append(f"| {i} | {name} | `{PCB_LABEL[p.label]}` | {note or '向きなし'} | {'親機だけ' if p.master_only else '両方'} |")
+        rows.append(f"| {i} | {name} | `{PCB_LABEL[p.label]}` | {note or '向きなし'} | {'親機だけ' if p.master_only else '子機だけ' if p.child_only else '両方'} |")
     return "\n".join(rows)
 
 
@@ -1101,7 +1121,7 @@ def strip_parts_table() -> str:
             holes = " ・ ".join(f"`{c}{r}` ({n})" for n, c, r in p.pins)
         else:
             holes = " と ".join(f"`{c}{r}`" for _n, c, r in sorted(p.pins, key=lambda x: x[2]))
-        rows.append(f"| {i} | {name} | {holes} | {note or '向きなし'} | {'親機だけ' if p.master_only else '両方'} |")
+        rows.append(f"| {i} | {name} | {holes} | {note or '向きなし'} | {'親機だけ' if p.master_only else '子機だけ' if p.child_only else '両方'} |")
     return "\n".join(rows)
 
 

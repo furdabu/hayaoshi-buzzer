@@ -40,7 +40,7 @@
 | 11 | スピーカー 40mm 2 個入り | 1 | 1 パック | **8Ω 2W** | 262 円 | https://ja.aliexpress.com/item/1005009194024331.html |
 | 12 | TM1637 4 桁表示 (0.36 インチ) | 1 | 1 個 | 赤 | 109 円 | https://ja.aliexpress.com/item/1005001993464723.html |
 | 13 | NPN トランジスタ 2SC1815 | 9 | 100 個入り | **2SC1815** | 178 円 | https://ja.aliexpress.com/item/32889465794.html |
-| 14 | 整流ダイオード 1N4001 | 9 | 50 個入り | **1N4001** | 178 円 | https://ja.aliexpress.com/item/1005009916282002.html |
+| 14 | 整流ダイオード 1N4001 | 17 | 50 個入り | **1N4001** | 178 円 | https://ja.aliexpress.com/item/1005009916282002.html |
 | 15 | 抵抗キット 1/4W (130 種類 x 20 本) | 下記 | 1 箱 | — | 275 円 | https://ja.aliexpress.com/item/1005006994662319.html |
 | 16 | 電解コンデンサ 1000µF | 10 | 10 個分 | **10V 1000µF** | 約 180 円〜 | https://ja.aliexpress.com/item/1005011811368397.html |
 | 17 | セラミックコンデンサ 0.1µF | 9 | 100 個入り | **100NF (104)** | 111 円 | https://ja.aliexpress.com/item/1005007121552900.html |
