@@ -223,16 +223,37 @@ struct FakeMaster {
     memcpy(s.winnerMac, mac, 6);
     return beacon();
   }
+  // 判定: 同じラウンドのまま結果表示に入る (回答者の番号と MAC は親機が持ったまま)
   MasterState judge(uint8_t result) {
     s.lastResult = result;
     memcpy(s.lastWinnerMac, s.winnerMac, 6);
     ++s.judgeSeq;
+    s.locked = false;
+    s.showingResult = true;
+    return beacon();
+  }
+  // 受付中 (回答者なし) に判定ボタン: 音とランプだけ出して、受付中のまま (判定の通し番号は進む)
+  MasterState effect(uint8_t result) {
+    s.lastResult = result;
+    memset(s.lastWinnerMac, 0, 6);
+    ++s.judgeSeq;
+    return beacon();
+  }
+  // 結果表示中に判定ボタン: 次のラウンドの受付を始める
+  MasterState open() {
     ++s.round;
     if (s.round == 0) s.round = 1;
-    s.locked = false;
+    s.showingResult = false;
     s.winnerId = 0;
     memset(s.winnerMac, 0, 6);
     return beacon();
+  }
+  // FW 1.1 までの親機: 判定のすぐあとに次のラウンドへ進む (結果表示がない)
+  MasterState judgeOld(uint8_t result) {
+    judge(result);
+    --s.seq;
+    s.showingResult = false;
+    return open();
   }
 };
 
@@ -260,13 +281,13 @@ static void test_tracker_buzz_judge_open() {
   TEST_ASSERT_TRUE(ev[0].idKnown);
   TEST_ASSERT_EQUAL(0, t.update(m.beacon(), ev));  // 同じ回答者を 2 回知らせない
 
-  TEST_ASSERT_EQUAL(2, t.update(m.judge(1), ev));
+  TEST_ASSERT_EQUAL(1, t.update(m.judge(1), ev));
   TEST_ASSERT_TRUE(ev[0].type == Ev::Judge);
   TEST_ASSERT_EQUAL(1, ev[0].round);
   TEST_ASSERT_EQUAL(2, ev[0].id);
   TEST_ASSERT_EQUAL(1, ev[0].result);
-  TEST_ASSERT_TRUE(ev[1].type == Ev::Open);
-  TEST_ASSERT_EQUAL(2, ev[1].round);
+  TEST_ASSERT_TRUE(t.state().showingResult);
+  TEST_ASSERT_EQUAL(0, t.update(m.beacon(), ev));  // 結果表示が続くあいだは何も出ない
 
   uint8_t result = 0, id = 0;
   bool known = false;
@@ -274,6 +295,40 @@ static void test_tracker_buzz_judge_open() {
   TEST_ASSERT_EQUAL(1, result);
   TEST_ASSERT_EQUAL(2, id);
   TEST_ASSERT_TRUE(known);
+
+  TEST_ASSERT_EQUAL(1, t.update(m.open(), ev));
+  TEST_ASSERT_TRUE(ev[0].type == Ev::Open);
+  TEST_ASSERT_EQUAL(2, ev[0].round);
+  TEST_ASSERT_FALSE(t.state().showingResult);
+}
+
+static void test_tracker_old_master_judges_and_opens_at_once() {
+  StateTracker t;
+  FakeMaster m;
+  TrackerEvent ev[StateTracker::kMaxEvents];
+  t.update(m.beacon(), ev);
+  t.update(m.lock(B, 2), ev);
+  // FW 1.1 までの親機 (または、結果表示の状態を全部取りこぼした)
+  TEST_ASSERT_EQUAL(2, t.update(m.judgeOld(2), ev));
+  TEST_ASSERT_TRUE(ev[0].type == Ev::Judge);
+  TEST_ASSERT_EQUAL(1, ev[0].round);
+  TEST_ASSERT_EQUAL(2, ev[0].id);
+  TEST_ASSERT_TRUE(ev[1].type == Ev::Open);
+  TEST_ASSERT_EQUAL(2, ev[1].round);
+}
+
+static void test_tracker_joining_while_showing_result() {
+  StateTracker t;
+  FakeMaster m;
+  TrackerEvent ev[StateTracker::kMaxEvents];
+  m.lock(A, 1);
+  m.judge(1);
+  // 受信機を、結果表示中につないだ: 判定はあらためて知らせない
+  TEST_ASSERT_EQUAL(1, t.update(m.beacon(), ev));
+  TEST_ASSERT_TRUE(ev[0].type == Ev::MasterFound);
+  TEST_ASSERT_TRUE(t.state().showingResult);
+  TEST_ASSERT_EQUAL(1, t.update(m.open(), ev));
+  TEST_ASSERT_TRUE(ev[0].type == Ev::Open);
 }
 
 static void test_tracker_missed_lock_still_reports_buzz_first() {
@@ -284,14 +339,26 @@ static void test_tracker_missed_lock_still_reports_buzz_first() {
   t.learn(C, 3);  // 番号は Assign パケットで知っていた
 
   m.lock(C, 3);  // この状態は届かなかった
-  TEST_ASSERT_EQUAL(3, t.update(m.judge(2), ev));
+  TEST_ASSERT_EQUAL(2, t.update(m.judge(2), ev));
   TEST_ASSERT_TRUE(ev[0].type == Ev::Buzz);
   TEST_ASSERT_EQUAL(1, ev[0].round);
   TEST_ASSERT_EQUAL(3, ev[0].id);
   TEST_ASSERT_TRUE(ev[1].type == Ev::Judge);
+  TEST_ASSERT_EQUAL(1, ev[1].round);
   TEST_ASSERT_EQUAL(3, ev[1].id);
   TEST_ASSERT_EQUAL(2, ev[1].result);
+
+  // 次の受付・回答者決定・結果表示が届かず、そのまた次の受付から届いた
+  m.open();
+  m.lock(A, 1);
+  m.judge(1);
+  TEST_ASSERT_EQUAL(3, t.update(m.open(), ev));
+  TEST_ASSERT_TRUE(ev[0].type == Ev::Buzz);
+  TEST_ASSERT_EQUAL(2, ev[0].round);
+  TEST_ASSERT_TRUE(ev[1].type == Ev::Judge);
+  TEST_ASSERT_EQUAL(2, ev[1].round);
   TEST_ASSERT_TRUE(ev[2].type == Ev::Open);
+  TEST_ASSERT_EQUAL(3, ev[2].round);
 }
 
 static void test_tracker_missed_lock_with_unknown_id() {
@@ -301,7 +368,7 @@ static void test_tracker_missed_lock_with_unknown_id() {
   t.update(m.beacon(), ev);
 
   m.lock(A, 1);  // 届かなかった。番号も知らない
-  TEST_ASSERT_EQUAL(3, t.update(m.judge(1), ev));
+  TEST_ASSERT_EQUAL(2, t.update(m.judge(1), ev));
   TEST_ASSERT_TRUE(ev[1].type == Ev::Judge);
   TEST_ASSERT_FALSE(ev[1].idKnown);
   TEST_ASSERT_EQUAL(0, ev[1].id);
@@ -313,12 +380,28 @@ static void test_tracker_judge_without_answerer() {
   TrackerEvent ev[StateTracker::kMaxEvents];
   t.update(m.beacon(), ev);
 
-  // だれも押していないのに判定ボタンが押された
-  TEST_ASSERT_EQUAL(2, t.update(m.judge(2), ev));
+  // だれも押していないのに判定ボタンが押された: 親機は音とランプだけ出し、受付中のまま
+  TEST_ASSERT_EQUAL(1, t.update(m.effect(2), ev));
   TEST_ASSERT_TRUE(ev[0].type == Ev::Judge);
+  TEST_ASSERT_EQUAL(1, ev[0].round);
   TEST_ASSERT_EQUAL(0, ev[0].id);
   TEST_ASSERT_TRUE(ev[0].idKnown);
-  TEST_ASSERT_TRUE(ev[1].type == Ev::Open);
+  TEST_ASSERT_EQUAL(2, ev[0].result);
+  TEST_ASSERT_FALSE(t.state().showingResult);
+  TEST_ASSERT_EQUAL(0, t.update(m.beacon(), ev));  // 受付中のままなので、次の受付は出ない
+
+  // 鳴っている間にもう一度押した: もう一度「判定」として出る
+  TEST_ASSERT_EQUAL(1, t.update(m.effect(1), ev));
+  TEST_ASSERT_TRUE(ev[0].type == Ev::Judge);
+  TEST_ASSERT_EQUAL(1, ev[0].result);
+
+  // そのあと、同じラウンドで回答者が決まって判定される
+  TEST_ASSERT_EQUAL(1, t.update(m.lock(A, 1), ev));
+  TEST_ASSERT_TRUE(ev[0].type == Ev::Buzz);
+  TEST_ASSERT_EQUAL(1, ev[0].round);
+  TEST_ASSERT_EQUAL(1, t.update(m.judge(1), ev));
+  TEST_ASSERT_TRUE(ev[0].type == Ev::Judge);
+  TEST_ASSERT_EQUAL(1, ev[0].id);
 }
 
 static void test_tracker_quick_next_buzz_in_one_update() {
@@ -330,6 +413,7 @@ static void test_tracker_quick_next_buzz_in_one_update() {
 
   // 判定のあと、次の回答者が決まるまでの状態が全部届かなかった
   m.judge(2);
+  m.open();
   TEST_ASSERT_EQUAL(3, t.update(m.lock(B, 2), ev));
   TEST_ASSERT_TRUE(ev[0].type == Ev::Judge);
   TEST_ASSERT_EQUAL(1, ev[0].round);
@@ -375,7 +459,7 @@ static void test_tracker_joining_while_locked_does_not_repeat_buzz() {
   TEST_ASSERT_EQUAL(1, t.update(m.lock(A, 1), ev));
   TEST_ASSERT_TRUE(ev[0].type == Ev::MasterFound);
   TEST_ASSERT_EQUAL(0, t.update(m.beacon(), ev));
-  TEST_ASSERT_EQUAL(2, t.update(m.judge(1), ev));  // Buzz を出し直さない
+  TEST_ASSERT_EQUAL(1, t.update(m.judge(1), ev));  // Buzz を出し直さない
   TEST_ASSERT_TRUE(ev[0].type == Ev::Judge);
   TEST_ASSERT_EQUAL(1, ev[0].id);
 }
@@ -408,9 +492,19 @@ static void test_tracker_round_wraps_past_zero() {
   m.s.round = 65535;
   t.update(m.beacon(), ev);
   t.update(m.lock(A, 1), ev);
-  TEST_ASSERT_EQUAL(2, t.update(m.judge(1), ev));
+  TEST_ASSERT_EQUAL(1, t.update(m.judge(1), ev));
   TEST_ASSERT_EQUAL(65535, ev[0].round);  // 判定されたラウンド
-  TEST_ASSERT_EQUAL(1, ev[1].round);      // 0 を飛ばして 1 に戻る
+  TEST_ASSERT_EQUAL(1, t.update(m.open(), ev));
+  TEST_ASSERT_EQUAL(1, ev[0].round);      // 0 を飛ばして 1 に戻る
+
+  // 結果表示を取りこぼしても、判定されたラウンドを正しく出す
+  m.s.round = 65535;
+  t.update(m.beacon(), ev);
+  t.update(m.lock(A, 1), ev);
+  m.judge(2);
+  TEST_ASSERT_EQUAL(2, t.update(m.open(), ev));
+  TEST_ASSERT_EQUAL(65535, ev[0].round);
+  TEST_ASSERT_EQUAL(1, ev[1].round);
 }
 
 // ---------------------------------------------------------------------------
@@ -476,6 +570,13 @@ static void test_json_state() {
       buf);
 
   t.update(m.judge(2), ev);
+  buzzer::pcjson::state(buf, sizeof(buf), true, t);
+  TEST_ASSERT_EQUAL_STRING(
+      "{\"type\":\"state\",\"master\":true,\"phase\":\"result\",\"round\":1,\"winner\":0,"
+      "\"judgeSeq\":1,\"last\":{\"result\":\"incorrect\",\"id\":2}}",
+      buf);
+
+  t.update(m.open(), ev);
   buzzer::pcjson::state(buf, sizeof(buf), true, t);
   TEST_ASSERT_EQUAL_STRING(
       "{\"type\":\"state\",\"master\":true,\"phase\":\"open\",\"round\":2,\"winner\":0,"
@@ -554,6 +655,8 @@ int main(int, char**) {
   RUN_TEST(test_battery_cutoff_needs_sustained_low);
   RUN_TEST(test_tracker_first_state_only_reports_master);
   RUN_TEST(test_tracker_buzz_judge_open);
+  RUN_TEST(test_tracker_old_master_judges_and_opens_at_once);
+  RUN_TEST(test_tracker_joining_while_showing_result);
   RUN_TEST(test_tracker_missed_lock_still_reports_buzz_first);
   RUN_TEST(test_tracker_missed_lock_with_unknown_id);
   RUN_TEST(test_tracker_judge_without_answerer);

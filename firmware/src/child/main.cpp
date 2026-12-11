@@ -2,8 +2,10 @@
 //  早押しボタン 子機 (child)
 //
 //  - ボタンが押された瞬間の時刻を割り込みで記録し、親機の時計に換算して送る
-//  - ランプは親機が「あなたが回答者」と言ったときだけ点灯する
-//    (自分で勝手に点けないので、負けた子機が一瞬光ることもない)
+//  - ふだん (回答権や判定の色を出していないとき) は白く光る
+//  - 回答権の色は、親機が「あなたが回答者」と言ったときだけ点灯する
+//    (自分で勝手に点けないので、負けた子機が一瞬その色で光ることもない)
+//  - 判定されたら、親機が次の受付を始めるまで、結果の色 (正解 = 赤 / 不正解 = 青) で光り続ける
 // ============================================================================
 #include <Arduino.h>
 #include <esp_sleep.h>
@@ -22,6 +24,7 @@ namespace {
 using proto::RoundState;
 
 constexpr uint32_t kWinnerColor = WINNER_COLOR;
+constexpr uint32_t kBaseColor = BASE_COLOR;  // ふだんの色 (白)
 constexpr uint32_t kGreen = 0x00FF00;
 constexpr uint32_t kRed = 0xFF0000;
 constexpr uint32_t kBlue = 0x0030FF;
@@ -95,6 +98,20 @@ bool registerMode() { return (g_state.flags & proto::kFlagRegisterMode) != 0; }
 bool iAmWinner() {
   return static_cast<RoundState>(g_state.state) == RoundState::Locked &&
          proto::macEqual(g_state.winnerMac, g_myMac);
+}
+
+// 親機が結果表示中で、判定されたのがこの子機なら、その結果の色。そうでなければ 0
+uint32_t myResultColor() {
+  if (static_cast<RoundState>(g_state.state) != RoundState::Result) return 0;
+  if (!proto::macEqual(g_state.lastWinnerMac, g_myMac)) return 0;
+  switch (static_cast<proto::Result>(g_state.lastResult)) {
+    case proto::Result::Correct:
+      return CORRECT_COLOR;
+    case proto::Result::Incorrect:
+      return INCORRECT_COLOR;
+    default:
+      return 0;
+  }
 }
 
 void startFx(Fx fx) {
@@ -265,28 +282,51 @@ void onPress(int64_t edgeUs) {
   g_pendingRound = g_state.round;
 }
 
+// ボタンが押されている (LOW) か。少し間をあけて 3 回読み、全部 LOW のときだけ true。
+// 雑音で一瞬だけ LOW になった所をたまたま読んでも、押されているとは判断しない
+bool buttonLowNow() {
+  for (int i = 0; i < 3; ++i) {
+    if (i > 0) delayMicroseconds(20);
+    if (digitalRead(PIN_BUTTON) != LOW) return false;
+  }
+  return true;
+}
+
 void processButton() {
   static bool candidate = false;
   static int64_t candidateUs = 0;
+  static bool lowSeen = false;  // 割り込みのあと、LOW を続けて読めているか
+  static int64_t lowSinceUs = 0;
   static uint32_t releasedSinceMs = 0;
 
   if (g_isrHit) {
     g_isrHit = false;
     candidate = true;
     candidateUs = g_isrEdgeUs;
+    lowSeen = false;
   }
-  // 押された瞬間の時刻は割り込みで記録済み。ノイズでないことを少し待って確かめる。
-  // (チャタリングでたまたま HIGH を読んでも、DEBOUNCE_GIVEUP_US までは押下の可能性を残す)
+  // 押された瞬間の時刻は割り込みで記録済み。本当に押されたのかを少し待って確かめる:
+  //   割り込みから DEBOUNCE_CONFIRM_US 以上たち、LOW が DEBOUNCE_HOLD_US 以上続けて読めたら押下とする。
+  //   雑音で一瞬だけ LOW になったものは、LOW が続かないので押下にしない。
+  //   チャタリングで HIGH を読んでも、DEBOUNCE_GIVEUP_US までは押下の可能性を残す
+  //   (LOW が続いている途中なら、その時間を過ぎても確かめ終わるまで待つ)
   if (candidate) {
-    const int64_t age = esp_timer_get_time() - candidateUs;
-    if (age >= DEBOUNCE_CONFIRM_US) {
-      if (digitalRead(PIN_BUTTON) == LOW) {
-        candidate = false;
-        onPress(candidateUs);
-      } else if (age >= DEBOUNCE_GIVEUP_US) {
-        candidate = false;
-        g_isrArmed = true;  // ノイズだった: すぐ次の押下を受け付ける
+    const int64_t nowUs = esp_timer_get_time();
+    const int64_t age = nowUs - candidateUs;
+    if (buttonLowNow()) {
+      if (!lowSeen) {
+        lowSeen = true;
+        lowSinceUs = nowUs;
       }
+    } else {
+      lowSeen = false;
+    }
+    if (lowSeen && age >= DEBOUNCE_CONFIRM_US && nowUs - lowSinceUs >= DEBOUNCE_HOLD_US) {
+      candidate = false;
+      onPress(candidateUs);
+    } else if (!lowSeen && age >= DEBOUNCE_GIVEUP_US) {
+      candidate = false;
+      g_isrArmed = true;  // ノイズだった: すぐ次の押下を受け付ける
     }
   }
   // ボタンが離されて安定したら、次の押下を受け付ける
@@ -326,10 +366,6 @@ void processHello(uint32_t nowMs) {
 // ---------------------------------------------------------------------------
 //  表示
 // ---------------------------------------------------------------------------
-uint32_t blink(uint32_t elapsed, uint32_t color, uint32_t halfPeriodMs) {
-  return ((elapsed / halfPeriodMs) % 2 == 0) ? color : 0;
-}
-
 void renderLamp(uint32_t nowMs) {
   uint32_t color = 0;
   const bool conn = connected(nowMs);
@@ -337,16 +373,17 @@ void renderLamp(uint32_t nowMs) {
   if (g_fx != Fx::None) {
     const uint32_t e = nowMs - g_fxStartMs;
     switch (g_fx) {
+      // 判定: 判定の色で点滅 (親機と同じタイミング)
       case Fx::Correct:
-        if (e < 1200) color = blink(e, CORRECT_COLOR, 150);
+        if (e < JUDGE_BLINK_MS) color = Lamp::blink(e, CORRECT_COLOR, JUDGE_BLINK_HALF_MS);
         else g_fx = Fx::None;
         break;
       case Fx::Incorrect:
-        if (e < 1200) color = blink(e, INCORRECT_COLOR, 150);
+        if (e < JUDGE_BLINK_MS) color = Lamp::blink(e, INCORRECT_COLOR, JUDGE_BLINK_HALF_MS);
         else g_fx = Fx::None;
         break;
-      case Fx::Registered:
-        if (e < 480) color = blink(e, kWhite, 120);
+      case Fx::Registered:  // 番号登録モード: 白く 2 回点滅
+        if (e < 480) color = Lamp::blink(e, kWhite, 120);
         else g_fx = Fx::None;
         break;
       case Fx::None:
@@ -363,14 +400,19 @@ void renderLamp(uint32_t nowMs) {
       color = g_registeredThisMode ? Lamp::scale(kWhite, 40)
                                    : Lamp::scale(kPurple, Lamp::breathe(nowMs, 2000, 5, 80));
     } else if (iAmWinner()) {
-      // 回答権: 最初に 3 回点滅して目立たせ、その後は点灯
+      // 回答権: 最初に 3 回点滅して目立たせ (親機と同じタイミング)、その後は点灯
       const uint32_t e = nowMs - g_winSinceMs;
-      color = e < 450 ? blink(e, kWinnerColor, 75) : kWinnerColor;
+      color = e < BUZZ_BLINK_MS ? Lamp::blink(e, kWinnerColor, BUZZ_BLINK_HALF_MS) : kWinnerColor;
+    } else {
+      // 判定された: 上の点滅のあと、親機が次の受付を始めるまで結果の色で点灯。
+      // それ以外 (受付中・ほかの子機が回答中・ほかの子機の結果表示中) は白
+      const uint32_t result = myResultColor();
+      color = result != 0 ? result : kBaseColor;
     }
   }
 
-  // 電池残量わずか: 何も表示していないときに 4 秒ごとに赤く短く光る
-  if (color == 0 && battery::low() && (nowMs % 4000) < 150) {
+  // 電池残量わずか: 白 (または消灯) のときに 4 秒ごとに赤く短く光る
+  if ((color == 0 || color == kBaseColor) && battery::low() && (nowMs % 4000) < 150) {
     color = Lamp::scale(kRed, 80);
   }
 

@@ -18,8 +18,9 @@ namespace buzzer {
 struct MasterState {
   uint32_t bootId = 0;         // 親機の起動ごとに変わる
   uint32_t seq = 0;            // 送信ごとに +1
-  uint16_t round = 0;          // 正解/不正解のたびに +1 (0 は使わない)
+  uint16_t round = 0;          // 次の受付を始めるたびに +1 (0 は使わない)
   bool locked = false;         // 回答者が決まっている
+  bool showingResult = false;  // 判定のあと、次の受付が始まるまでの結果表示中 (親機 FW 1.2 から)
   bool registerMode = false;   // 番号登録モード中
   uint8_t winnerId = 0;        // 回答者の番号 (0 = なし / 番号なし)
   uint8_t winnerMac[6] = {};
@@ -88,7 +89,8 @@ class StateTracker {
     learnWinner(s);
 
     if (s.judgeSeq != last_.judgeSeq) {
-      // 親機は判定のすぐあとに次のラウンドへ進むので、判定されたのは 1 つ前のラウンド
+      // 親機は判定のあと、同じラウンドのまま結果を表示する (FW 1.1 までは、すぐ次のラウンドへ進んでいた)。
+      // ラウンドも変わっていれば、判定のあとの「次の受付」まで届いたので、判定されたのは 1 つ前のラウンド
       const uint16_t judged = s.round != last_.round ? prevRound(s.round) : s.round;
       const bool nobody = isZero(s.lastWinnerMac);
       const uint8_t id = nobody ? 0 : idOf(s.lastWinnerMac);

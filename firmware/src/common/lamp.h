@@ -22,6 +22,11 @@ class Lamp {
   static uint32_t scale(uint32_t color, uint8_t level);
   // ゆっくり明滅する明るさ (minLevel〜maxLevel)
   static uint8_t breathe(uint32_t nowMs, uint32_t periodMs, uint8_t minLevel, uint8_t maxLevel);
+  // 点滅: 始まってから elapsedMs のときの色。halfPeriodMs ごとに color → 消灯 → color … と切り替える
+  // (親機と子機で同じ関数を使うので、同じ値を渡せば同じタイミングで点滅する)
+  static uint32_t blink(uint32_t elapsedMs, uint32_t color, uint32_t halfPeriodMs) {
+    return (elapsedMs / halfPeriodMs) % 2 == 0 ? color : 0;
+  }
 
  private:
   Adafruit_NeoPixel strip_;

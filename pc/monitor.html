@@ -195,13 +195,15 @@
 // ============================================================================
 //  画面の状態
 // ============================================================================
-const JUDGE_SHOW_MS = 5000;  // 正解 / 不正解を大きく表示しておく時間 (親機のランプと同じ)
+// 親機 FW 1.2 からは、親機が次の受付を始めるまで正解 / 不正解を表示する (phase が "result" の間)。
+// 1.1 までの親機は判定のすぐあとに次の受付を始めるので、そのときはこの時間だけ表示する
+const JUDGE_SHOW_MS = 5000;
 
 const S = {
   source: null,        // null = 未接続, "serial" = 受信機, "demo" = デモ
   hello: null,         // 受信機の自己紹介
   master: null,        // true = 親機の電波を受信中, false = 探している, null = まだ分からない
-  phase: null,         // "open" / "locked" / "register"
+  phase: null,         // "open" / "locked" / "result" / "register"
   round: 0,
   winner: 0,           // 回答中の子機の番号 (0 = なし, null = 番号が分からない)
   buzz: null,          // 直近の回答者 { round, id, elapsedMs }
@@ -242,9 +244,14 @@ function handleLine(line) {
     case "state":  // 今の状態 (1 秒ごと、と出来事のたびに届く)
       S.master = m.master;
       if (m.master) {
+        if (S.phase === "result" && m.phase !== "result") S.judged = null;  // 結果表示が終わった
         S.phase = m.phase;
         S.round = m.round;
         S.winner = m.winner;
+        if (m.phase === "result" && !S.judged && m.last) {
+          // 結果表示の途中からつないだ: 直近の判定を表示する
+          S.judged = { round: m.round, id: m.last.id, result: m.last.result, until: Infinity };
+        }
       }
       break;
 
@@ -272,6 +279,7 @@ function handleLine(line) {
     }
 
     case "open":  // 次の受付が始まった
+      if (S.phase === "result") S.judged = null;  // 親機の結果表示が終わった
       S.phase = "open";
       S.round = m.round;
       S.winner = 0;
@@ -327,7 +335,7 @@ function bigNumber(id) { return id === null || id === undefined ? "?" : `${id}<s
 
 function render() {
   const now = Date.now();
-  if (S.judged && now >= S.judged.until) S.judged = null;
+  if (S.judged && S.phase !== "result" && now >= S.judged.until) S.judged = null;
 
   // ---- 上の小さな表示 ----
   const cr = $("chipReceiver");
@@ -538,7 +546,7 @@ function playDemo() {
     masterBattery: { mv: 3980, low: false }, buzz: null,
   }, extra));
   const script = [
-    [0, '{"type":"hello","device":"hayaoshi-receiver","fw":"1.1","channel":1,"group":1}'],
+    [0, '{"type":"hello","device":"hayaoshi-receiver","fw":"1.2","channel":1,"group":1}'],
     [300, '{"type":"master","connected":true,"restarted":false}'],
     [0, '{"type":"state","master":true,"phase":"open","round":1,"winner":0,"judgeSeq":0,"last":null}'],
     [200, info({})],
@@ -546,18 +554,21 @@ function playDemo() {
     [0, '{"type":"state","master":true,"phase":"locked","round":1,"winner":3,"judgeSeq":0,"last":null}'],
     [60, info({ buzz: { round: 1, id: 3, elapsedMs: 1840, candidates: 1 } })],
     [3000, '{"type":"judge","round":1,"id":3,"result":"correct"}'],
-    [0, '{"type":"open","round":2}'],
+    [0, '{"type":"state","master":true,"phase":"result","round":1,"winner":0,"judgeSeq":1,"last":{"result":"correct","id":3}}'],
+    [2500, '{"type":"open","round":2}'],
     [0, '{"type":"state","master":true,"phase":"open","round":2,"winner":0,"judgeSeq":1,"last":{"result":"correct","id":3}}'],
     [3200, '{"type":"buzz","round":2,"id":5}'],
     [0, '{"type":"state","master":true,"phase":"locked","round":2,"winner":5,"judgeSeq":1,"last":{"result":"correct","id":3}}'],
     [60, info({ buzz: { round: 2, id: 5, elapsedMs: 912, candidates: 2 } })],
     [2800, '{"type":"judge","round":2,"id":5,"result":"incorrect"}'],
-    [0, '{"type":"open","round":3}'],
+    [0, '{"type":"state","master":true,"phase":"result","round":2,"winner":0,"judgeSeq":2,"last":{"result":"incorrect","id":5}}'],
+    [2500, '{"type":"open","round":3}'],
     [0, '{"type":"state","master":true,"phase":"open","round":3,"winner":0,"judgeSeq":2,"last":{"result":"incorrect","id":5}}'],
     [2600, '{"type":"buzz","round":3,"id":1}'],
     [60, info({ buzz: { round: 3, id: 1, elapsedMs: 455, candidates: 1 } })],
     [2600, '{"type":"judge","round":3,"id":1,"result":"correct"}'],
-    [0, '{"type":"open","round":4}'],
+    [0, '{"type":"state","master":true,"phase":"result","round":3,"winner":0,"judgeSeq":3,"last":{"result":"correct","id":1}}'],
+    [2500, '{"type":"open","round":4}'],
     [0, '{"type":"state","master":true,"phase":"open","round":4,"winner":0,"judgeSeq":3,"last":{"result":"correct","id":1}}'],
   ];
   let at = 0;
@@ -565,7 +576,7 @@ function playDemo() {
     at += wait;
     demoTimers.push(setTimeout(() => handleLine(line), at));
   }
-  demoTimers.push(setTimeout(() => { addLog("デモが終わりました"); stopDemo(); render(); }, at + JUDGE_SHOW_MS + 1500));
+  demoTimers.push(setTimeout(() => { addLog("デモが終わりました"); stopDemo(); render(); }, at + 1500));
   addLog("デモを始めました (見本のデータです)");
   render();
 }

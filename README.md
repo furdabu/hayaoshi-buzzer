@@ -23,38 +23,49 @@ ESP32 で作る **ワイヤレス早押しクイズボタン** です。
 
 ## 動き方
 
-1. 子機のボタンを押す → **一番早く押した子機だけ**ランプが点灯 (ピコーン)。ほかの子機は押しても反応しません
-2. 親機で判定ボタンを押す
-   - **正解** (右の赤いボタン) → ピンポーン + 中央のランプが**赤**
-   - **不正解** (左の青いボタン) → ブッブー + 中央のランプが**青**
-3. どちらを押しても状態がリセットされ、次の早押しを受け付けます
-   (回答者がいないときに押しても、音とランプが出てリセットされます。効果音ボタンとしても使えます)
+1. 受付中は、親機と子機のランプが**白**に光っています (子機のランプは、回答権や判定の色を出していないときはずっと白です)
+2. 子機のボタンを押す → **一番早く押した子機だけ**ランプが**オレンジ**になります (ピコーン)。親機のランプも同じオレンジになります。ほかの子機は白のままで、押しても反応しません
+3. 親機で判定ボタンを押す
+   - **正解** (右の赤いボタン) → ピンポーン + 中央のランプと、回答した子機のランプが**赤**
+   - **不正解** (左の青いボタン) → ブッブー + 中央のランプと、回答した子機のランプが**青**
+4. 結果は、次の受付を始めるまで表示したままになります。その間は子機を押しても反応せず、親機の判定ボタンが点滅します
+5. もう一度、判定ボタンの**どちらか**を押すと、次の早押しの受付が始まります (ランプが白に戻ります)
+
+受付中 (回答者がいないとき) に判定ボタンを押すと、その音が鳴って中央のランプがその色に光り、音が終わるとすぐ受付中の表示に戻ります (効果音ボタン)。
+その間も受付は続いていて、子機は押せます。鳴っている間にもう一度押すと、音とランプを最初から出し直します。
+判定ボタンは、押してから 0.5 秒は次の押下を受け付けません (二度押しで結果がすぐ消えないように)。
 
 ### ランプと表示
 
 | 場所 | 表示 | 意味 |
 | --- | --- | --- |
-| 子機ランプ | オレンジ点灯 (最初に 3 回点滅) | 回答権を獲得 |
-| | 赤で点滅 (約 1 秒) | 自分の回答が正解だった |
-| | 青で点滅 (約 1 秒) | 自分の回答が不正解だった |
+| 子機ランプ | 白 | ふだん (受付中・ほかの子機が回答中・ほかの子機の結果表示中) |
+| | オレンジ (最初に 3 回点滅) | 回答権を獲得 |
+| | 赤 (最初の約 1.2 秒は点滅) | 自分の回答が正解だった (次の受付が始まるまで) |
+| | 青 (最初の約 1.2 秒は点滅) | 自分の回答が不正解だった (次の受付が始まるまで) |
 | | 暗い青で 1.5 秒ごとに短く点滅 | 親機が見つからない (電源・距離を確認) |
 | | 紫でゆっくり明滅 / 白く点灯 | 番号登録モード: 未登録 / 登録済み |
 | | 電源を入れたとき 緑 / 黄 / 赤 | 電池残量: 半分以上 / 少なめ / 要充電 |
-| | 4 秒ごとに暗い赤で短く光る | 電池残量わずか (充電してください) |
+| | 4 秒ごとに暗い赤で短く光る (白の代わりに) | 電池残量わずか (充電してください) |
 | | 赤く 3 回光って消える | 電池切れ寸前で休止した (充電してから電源を入れ直す) |
 | 子機のボタン | 光っている | **今押せる** (受付中で、このラウンドではまだ押していない / 番号登録モードでまだ登録していない) |
-| | 消えている | 押せない (ほかの人や自分が回答中・このラウンドで押した後・親機につながっていない) |
-| 親機ランプ (中央) | 赤 | 正解 (5 秒間) |
-| | 青 | 不正解 (5 秒間) |
+| | 消えている | 押せない (ほかの人や自分が回答中・結果表示中・このラウンドで押した後・親機につながっていない) |
+| 親機ランプ (中央) | 白 | 受付中 |
+| | オレンジ (最初に 3 回点滅) | 回答中 (回答権を取った子機と同じ色) |
+| | 赤 (最初の約 1.2 秒は点滅) | 正解 (次の受付が始まるまで。受付中に押したときは、音が終わるまで) |
+| | 青 (最初の約 1.2 秒は点滅) | 不正解 (次の受付が始まるまで。受付中に押したときは、音が終わるまで) |
 | | 紫でゆっくり明滅 | 番号登録モード |
-| | 4 秒ごとに暗い赤で短く光る | 親機の電池残量わずか |
+| | 受付中に 4 秒ごとに暗い赤で短く光る | 親機の電池残量わずか |
 | 親機の正解・不正解ボタン | 光っている | **判定待ち** (回答者が決まった。どちらかを押してください) |
-| | 点滅 | 番号登録モード中 (押すと終了) |
+| | 点滅 | 結果表示中 (どちらかを押すと次の受付) / 番号登録モード中 (押すと終了) |
+| | 消えている | 受付中 |
 | 親機の 4 桁表示 | `c 12` | 接続中の子機が 12 台 |
-| | `  12` | 12 番の子機が回答権を獲得 |
+| | `  12` | 12 番の子機が回答権を獲得 (結果表示中も出したまま) |
 | | `P  5` | 番号登録モード (次に押した子機が 5 番になる) |
 | | `b 87` | 親機の電池残量 87% (起動時と、残量わずかのとき) |
 | | `L  7` | 7 番の子機の電池残量がわずか (待機中に `c 12` と交互に表示) |
+
+親機と子機の点滅は、同じ速さ・同じ長さで、ほぼ同時に始まります (回答権: 0.075 秒ごとに点灯と消灯を切り替えて 0.45 秒、判定: 0.15 秒ごとに切り替えて 1.2 秒)。
 
 ## 必要なもの
 
@@ -139,11 +150,13 @@ pio run -e receiver -t upload   # PC 連携の受信機 (使う人だけ。docs/
 | `WIFI_CHANNEL` | 1 | 無線のチャンネル。親機と子機で同じにする |
 | `GROUP_ID` | 1 | 同じ部屋で 2 セット以上使うときにセットごとに変える |
 | `MAX_CHILDREN` | 64 | 子機の最大台数 |
-| `JUDGE_LAMP_MS` | 5000 | 判定ランプの点灯時間。0 なら次の早押しまで点灯 |
-| `WINNER_COLOR` | `0xFF7800` | 子機の回答ランプの色 |
-| `CORRECT_COLOR` / `INCORRECT_COLOR` | `0xFF0000` / `0x0050FF` | 判定の色 (親機のランプと、判定された子機の点滅) |
-| `LAMP_BRIGHTNESS` | 255 | ランプの明るさ (0〜255) |
-| `AUDIO_VOLUME` | 24 | 音量 (0〜30) |
+| `BASE_COLOR` | `0xFFFFFF` | ふだんのランプの色 (親機は受付中、子機は回答権や判定の色を出していないとき)。0 で消灯 |
+| `BUZZ_BLINK_MS` / `JUDGE_BLINK_MS` | 450 / 1200 | 回答権を取ったとき・判定したときに点滅する長さ (ms)。親機と子機で共通 |
+| `WINNER_COLOR` | `0xFF7800` | 回答権の色 (回答権を取った子機のランプと、回答中の親機のランプ) |
+| `CORRECT_COLOR` / `INCORRECT_COLOR` | `0xFF0000` / `0x0050FF` | 判定の色 (親機のランプと、判定された子機のランプ) |
+| `LAMP_BRIGHTNESS` | 128 | ランプの明るさ (0〜255。128 で半分) |
+| `BUTTON_LED_LEVEL` | 255 | ボタンの中の LED の明るさ (0〜255)。255 より小さくすると、ボタンの線に雑音が乗りやすくなる |
+| `AUDIO_VOLUME` | 8 | 音量 (0〜30) |
 | `MASTER_LAMP_LEDS` / `CHILD_LAMP_LEDS` | 7 | ランプの LED 数 (7 連基板) |
 | `BATTERY_LOW_MV` | 3450 | これより低いと「残量わずか」(mV) |
 | `BATTERY_DIVIDER` | 2.0 | 電池電圧の分圧比。表示がずれるときに微調整 |
@@ -203,7 +216,7 @@ python sounds/generate_sounds.py
 ## English summary
 
 A wireless quiz buzzer system built on ESP32 and ESP-NOW. One master unit supports up to 64 buzzer units, with no Wi-Fi router needed.
-Only the first buzzer pressed lights up. Others are locked out until the host presses *correct* or *incorrect* on the master, which plays a sound, lights the central lamp red (correct) or blue (incorrect), and resets the round.
+Only the first buzzer pressed lights up. Others are locked out until the host presses *correct* or *incorrect* on the master, which plays a sound and lights the central lamp and the answering buzzer red (correct) or blue (incorrect). The result stays on until the host presses either button again, which opens the next round.
 Fairness is based on press timestamps synchronised to the master clock, not on radio arrival order.
 Uses easy-to-find parts (ESP32 boards, 60 mm arcade buttons, WS2812B 7-LED boards under 68 mm diffuser covers, DFPlayer Mini, TM1637 4-digit display) and includes 3D-printable enclosures (STL/STEP plus a parametric build123d script).
 Both units run on rechargeable 18650 cells (1 in each buzzer, 3 in parallel in the master) with USB Type-C charging (TP4056), an MT3608 boost converter, a latching power button and battery-level indication.

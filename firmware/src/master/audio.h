@@ -14,8 +14,12 @@ enum class Sound : uint8_t {
 };
 
 void begin();
-void play(Sound sound);
-void update();  // loop() から毎回呼ぶ
+void play(Sound sound);  // 鳴っている音は止めて、最初から鳴らす
+void update();           // loop() から毎回呼ぶ
 bool dfplayerReady();
+// 最後に play() した音がまだ鳴っているか。
+// DFPlayer の「再生が終わった」知らせで分かる。知らせが来ない (返事の線がない) DFPlayer では、
+// 鳴らしてから AUDIO_NO_REPLY_PLAY_MS たったら終わったことにする
+bool playing();
 
 }  // namespace audio

@@ -63,7 +63,7 @@ flowchart LR
 | --- | --- |
 | 受付中 | 子機のボタンを待っている |
 | 回答中 + 番号 (オレンジ) | その番号の子機が回答権を取った。下に、受付開始から押すまでの時間が出る |
-| 正解 (赤) / 不正解 (青) + 番号 | 親機で判定ボタンが押された。5 秒たつと「受付中」に戻る |
+| 正解 (赤) / 不正解 (青) + 番号 | 親機で判定ボタンが押された。親機が次の受付を始めるまで表示する (親機の FW が 1.1 までなら 5 秒) |
 | 親機を探しています | 親機の電波が届いていない |
 
 - 「子機」の所には、子機ごとの正解・不正解の回数が出ます (ページを開いてからの集計。閉じると消えます)
@@ -84,10 +84,10 @@ python3 -m http.server 8000
 
 | 情報 | 届く行 (`type`) |
 | --- | --- |
-| 受付中か、回答者が決まったか、番号登録モードか | `state` / `open` / `buzz` / `register` |
+| 受付中か、回答者が決まったか、結果表示中か、番号登録モードか | `state` / `open` / `buzz` / `judge` / `register` |
 | 回答中の子機の番号 | `buzz` / `state` |
 | 正解か不正解か、判定された子機の番号 | `judge` |
-| ラウンド番号 (判定のたびに 1 増える) | `buzz` / `judge` / `open` / `state` |
+| ラウンド番号 (次の受付が始まるたびに 1 増える) | `buzz` / `judge` / `open` / `state` |
 | 親機の電波が届いているか | `master` / `state` |
 | 子機の登録台数、接続中の台数と番号 | `info` |
 | 電池残量がわずかな子機の番号、親機の電池電圧 | `info` |
@@ -106,7 +106,7 @@ python3 -m http.server 8000
 通信速度は 115200 を指定してください (USB なので、ほかの値でも届きます)。
 
 ```json
-{"type":"hello","device":"hayaoshi-receiver","fw":"1.1","channel":1,"group":1}
+{"type":"hello","device":"hayaoshi-receiver","fw":"1.2","channel":1,"group":1}
 {"type":"master","connected":true,"restarted":false}
 {"type":"state","master":true,"phase":"open","round":1,"winner":0,"judgeSeq":0,"last":null}
 {"type":"info","registered":8,"connected":7,"ids":[1,2,3,4,5,6,8],"lowBattery":[5],"masterBattery":{"mv":3980,"low":false},"buzz":null}
@@ -114,6 +114,7 @@ python3 -m http.server 8000
 {"type":"state","master":true,"phase":"locked","round":1,"winner":3,"judgeSeq":0,"last":null}
 {"type":"info","registered":8,"connected":7,"ids":[1,2,3,4,5,6,8],"lowBattery":[5],"masterBattery":{"mv":3980,"low":false},"buzz":{"round":1,"id":3,"elapsedMs":1840,"candidates":1}}
 {"type":"judge","round":1,"id":3,"result":"correct"}
+{"type":"state","master":true,"phase":"result","round":1,"winner":0,"judgeSeq":1,"last":{"result":"correct","id":3}}
 {"type":"open","round":2}
 {"type":"state","master":true,"phase":"open","round":2,"winner":0,"judgeSeq":1,"last":{"result":"correct","id":3}}
 ```
@@ -128,18 +129,21 @@ python3 -m http.server 8000
 | `register` | 番号登録モードに入った / 終わった | `active`: `true` か `false` |
 | `master` | 親機が見つかった / 電波が届かなくなった | `connected`: `true` か `false`、`restarted`: 親機が再起動していたら `true` |
 
-- `judge` の `id` が `0` のときは、**回答者がいないのに判定ボタンが押された** ことを表します
+- `judge` の `id` が `0` のときは、**回答者がいないのに判定ボタンが押された** ことを表します。
+  このとき親機は音とランプを出すだけで受付中のままなので、`state` の `phase` は `"open"` のままで、`open` も届きません
 - `id` が `null` のときは、番号が分からないことを表します
   (受信機が「回答者が決まった」知らせを取りこぼし、その子機の番号もまだ知らなかった、というまれな場合)
 - 出来事は `buzz` → `judge` → `open` の順に届きます。無線を何回か取りこぼしても、この順番で届け直します。
   ただし、判定を 2 回分以上まとめて取りこぼしたときは、最後の 1 回分だけが届きます
   (`state` の `judgeSeq` が 2 以上増えていたら、取りこぼしがあったと分かります)
+- 親機の FW 1.2 からは、回答者がいる `judge` のあと、司会者がもう一度判定ボタンを押すまで結果表示が続き、そのあとで `open` が届きます。
+  FW 1.1 までの親機では、`judge` と `open` が続けて届きます
 
 ### 今の状態 (くり返し届く)
 
 | `type` | 届くとき | 中身 |
 | --- | --- | --- |
-| `state` | 1 秒ごと、と出来事のたび | `master`: 親機の電波が届いているか。`false` のときは、ほかの項目はありません。`phase`: `"open"` (受付中) / `"locked"` (回答者が決まった) / `"register"` (番号登録モード)。`round`。`winner`: 回答中の子機の番号 (いなければ `0`)。`judgeSeq`: 判定の通し番号。`last`: 直近の判定 `{"result", "id"}` (まだなければ `null`) |
+| `state` | 1 秒ごと、と出来事のたび | `master`: 親機の電波が届いているか。`false` のときは、ほかの項目はありません。`phase`: `"open"` (受付中) / `"locked"` (回答者が決まった) / `"result"` (判定のあと、次の受付までの結果表示中) / `"register"` (番号登録モード)。`round`。`winner`: 回答中の子機の番号 (いなければ `0`)。`judgeSeq`: 判定の通し番号。`last`: 直近の判定 `{"result", "id"}` (まだなければ `null`) |
 | `info` | 中身が変わったとき、と 5 秒ごと | `registered`: 登録済みの台数。`connected`: 接続中の台数。`ids`: 接続中の子機の番号。`lowBattery`: 電池残量がわずかな子機の番号。`masterBattery`: 親機の電池 `{"mv": 電圧 (mV), "low": 残量わずかか}` (分からなければ `null`)。`buzz`: 直近の回答者 `{"round", "id", "elapsedMs": 受付開始から押すまでの時間 (ms), "candidates": ほぼ同時に押した台数}` (まだなければ `null`) |
 | `hello` | 受信機の起動時 | `fw`: 受信機のファームウェアのバージョン、`channel`: 無線のチャンネル、`group`: グループ番号 |
 
