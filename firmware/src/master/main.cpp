@@ -2,7 +2,10 @@
 //  早押しボタン 親機 (master)
 //
 //  - 子機からの押下を受け取り、最も早く押した 1 台に回答権を与える
-//  - 正解 / 不正解ボタンで判定 → 効果音 + ランプ → 次のラウンドへリセット
+//  - 正解 / 不正解ボタンで判定 → 効果音 + ランプで結果を表示し続ける (子機は押せない)
+//  - 結果表示中に正解 / 不正解ボタンのどちらかを押すと、次のラウンドの受付を始める
+//  - 受付中 (回答者がいない) に正解 / 不正解ボタンを押すと、その音とランプだけを出す (効果音)。
+//    音が終わると受付中の表示に戻る。鳴っている間にもう一度押すと、最初から出し直す
 //  - 起動時に「正解ボタン」を押したままにすると番号登録モード
 // ============================================================================
 #include <Arduino.h>
@@ -34,6 +37,8 @@ constexpr uint32_t kRed = 0xFF0000;
 constexpr uint32_t kPurple = 0x7000FF;
 constexpr uint32_t kCorrectColor = CORRECT_COLOR;      // 正解
 constexpr uint32_t kIncorrectColor = INCORRECT_COLOR;  // 不正解
+constexpr uint32_t kBaseColor = BASE_COLOR;            // 受付中 (白)
+constexpr uint32_t kAnsweringColor = WINNER_COLOR;     // 回答中 (回答権を取った子機と同じ色)
 
 Lamp g_lamp(PIN_LAMP, MASTER_LAMP_LEDS, LAMP_BRIGHTNESS);  // 中央のランプ 1 個
 Registry g_registry;
@@ -59,9 +64,15 @@ uint32_t g_lastBeaconMs = 0;
 uint8_t g_burstLeft = 0;
 uint32_t g_nextBurstMs = 0;
 
-// ---- ランプ演出 ----
-Result g_lampResult = Result::None;
-uint32_t g_lampResultSinceMs = 0;
+// ---- 回答中・結果表示・判定ボタン ----
+uint32_t g_lockedSinceMs = 0;     // 回答者が決まった時刻
+uint32_t g_resultSinceMs = 0;     // 結果表示を始めた時刻
+uint32_t g_lastJudgeBtnMs = 0;    // 判定ボタンで最後に状態を変えた時刻
+bool g_judgeBtnUsed = false;      // 起動してから判定ボタンで状態を変えたことがあるか
+
+// ---- 受付中の効果音 (回答者がいないときに判定ボタン) ----
+bool g_fxActive = false;          // 音とランプを出している
+uint32_t g_fxSinceMs = 0;         // 出し始めた時刻
 
 // ---- 子機の電池 (番号 - 1 で引く) ----
 bool g_childLow[MAX_CHILDREN] = {};
@@ -145,16 +156,31 @@ void openRound() {
   requestBurst();
 }
 
+// 判定して結果表示に入る。次の受付は、司会者がもう一度判定ボタンを押すまで始めない
 void judge(Result result) {
+  g_state = RoundState::Result;
   g_lastResult = result;
   memcpy(g_lastWinnerMac, g_winnerMac, 6);
   ++g_judgeSeq;
+  g_resultSinceMs = millis();
+  requestBurst();
   audio::play(result == Result::Correct ? audio::Sound::Correct : audio::Sound::Incorrect);
-  g_lampResult = result;
-  g_lampResultSinceMs = millis();
   Serial.printf("[judge] %s  (回答者 #%u)\n", result == Result::Correct ? "正解" : "不正解",
                 g_winnerId);
-  openRound();
+}
+
+// 受付中 (回答者がいない) の判定ボタン: 受付は続けたまま、その音とランプだけを出す。
+// 音が終わると受付中の表示に戻る。鳴っている間に押し直すと、最初から出し直す。
+// PC 連携には「回答者なしの判定」として知らせる (判定の通し番号を進める)
+void playResultEffect(Result result) {
+  g_lastResult = result;
+  memset(g_lastWinnerMac, 0, 6);
+  ++g_judgeSeq;
+  requestBurst();
+  g_fxActive = true;
+  g_fxSinceMs = millis();
+  audio::play(result == Result::Correct ? audio::Sound::Correct : audio::Sound::Incorrect);
+  Serial.printf("[effect] %s の音 (受付中のまま)\n", result == Result::Correct ? "正解" : "不正解");
 }
 
 void exitRegisterMode() {
@@ -253,7 +279,7 @@ void processArbiter() {
   g_state = RoundState::Locked;
   memcpy(g_winnerMac, winner.mac, 6);
   g_winnerId = g_registry.idOf(winner.mac);
-  g_lampResult = Result::None;  // 前の判定ランプを消す
+  g_lockedSinceMs = millis();
   requestBurst();
   audio::play(audio::Sound::BuzzIn);
 
@@ -269,21 +295,37 @@ void processArbiter() {
                 static_cast<unsigned>(g_arbiter.candidateCount()));
 }
 
+// 正解・不正解ボタン
+//   番号登録モード: どちらでも通常モードへ / 結果表示中: どちらでも次の受付へ
+//   回答中: 判定 / 受付中: その音とランプだけ (効果音)
 void processButtons(uint32_t nowMs) {
-  if (g_btnCorrect.update(nowMs)) {
-    if (g_registerMode) {
-      exitRegisterMode();
-    } else {
-      judge(Result::Correct);
-    }
+  // 2 つとも毎回読む (片方だけ読むと、読まなかった方の押下が次の loop() に持ち越される)
+  const bool correct = g_btnCorrect.update(nowMs);
+  const bool incorrect = g_btnIncorrect.update(nowMs);
+  if (!correct && !incorrect) return;
+  // 二度押しや、2 つをほぼ同時に押したときに、続けて状態が変わらないようにする
+  if (g_judgeBtnUsed && nowMs - g_lastJudgeBtnMs < static_cast<uint32_t>(JUDGE_BUTTON_GUARD_MS)) {
+    return;
   }
-  if (g_btnIncorrect.update(nowMs)) {
-    if (g_registerMode) {
-      exitRegisterMode();
-    } else {
-      judge(Result::Incorrect);
-    }
+  g_judgeBtnUsed = true;
+  g_lastJudgeBtnMs = nowMs;
+
+  if (g_registerMode) {
+    exitRegisterMode();
+  } else if (g_state == RoundState::Result) {
+    Serial.printf("[open] 次の受付 (ラウンド %u)\n", static_cast<unsigned>(g_round + 1));
+    openRound();
+  } else if (g_state == RoundState::Open) {
+    playResultEffect(correct ? Result::Correct : Result::Incorrect);
+  } else {
+    judge(correct ? Result::Correct : Result::Incorrect);
   }
+}
+
+// 効果音の音が終わった・回答者が決まった・番号登録モードになったら、効果音の表示をやめる
+void updateEffect() {
+  if (!g_fxActive) return;
+  if (g_registerMode || g_state != RoundState::Open || !audio::playing()) g_fxActive = false;
 }
 
 void processBroadcast(uint32_t nowMs) {
@@ -307,26 +349,29 @@ void processInfo(uint32_t nowMs) {
   sendInfo(nowMs);
 }
 
-// 中央のランプ: 正解 = 赤 / 不正解 = 青 (JUDGE_LAMP_MS の間)、番号登録モード = 紫でゆっくり明滅
+// 中央のランプ
+//   受付中 = 白
+//   回答中 = 回答権の色 (子機と同じ)。最初に点滅
+//   結果表示中 = 正解は赤・不正解は青。最初に点滅
+//   受付中の効果音 = 結果表示中と同じ光り方で、音が終わるまで
+//   (点滅の速さと長さは、子機と同じ BUZZ_BLINK_* / JUDGE_BLINK_*)
+//   番号登録モード = 紫でゆっくり明滅
 void renderLamps(uint32_t nowMs) {
   uint32_t color = 0;
 
   if (g_registerMode) {
     color = Lamp::scale(kPurple, Lamp::breathe(nowMs, 2000, 10, 140));
-  } else if (g_lampResult != Result::None) {
-    const uint32_t elapsed = nowMs - g_lampResultSinceMs;
-    if (JUDGE_LAMP_MS > 0 && elapsed >= static_cast<uint32_t>(JUDGE_LAMP_MS)) {
-      g_lampResult = Result::None;
-    } else {
-      // 最初の 0.6 秒は点滅、その後は点灯
-      const bool on = elapsed >= 600 || (elapsed / 100) % 2 == 0;
-      if (on) color = g_lampResult == Result::Correct ? kCorrectColor : kIncorrectColor;
-    }
-  }
-
-  // 親機の電池残量わずか: 何も表示していないときに 4 秒ごとに赤く短く光る
-  if (color == 0 && battery::low() && (nowMs % 4000) < 150) {
-    color = Lamp::scale(kRed, 80);
+  } else if (g_state == RoundState::Locked) {
+    const uint32_t e = nowMs - g_lockedSinceMs;
+    color = e < BUZZ_BLINK_MS ? Lamp::blink(e, kAnsweringColor, BUZZ_BLINK_HALF_MS) : kAnsweringColor;
+  } else if (g_state == RoundState::Result || g_fxActive) {
+    const uint32_t e = nowMs - (g_fxActive ? g_fxSinceMs : g_resultSinceMs);
+    const uint32_t result = g_lastResult == Result::Correct ? kCorrectColor : kIncorrectColor;
+    color = e < JUDGE_BLINK_MS ? Lamp::blink(e, result, JUDGE_BLINK_HALF_MS) : result;
+  } else {
+    color = kBaseColor;
+    // 親機の電池残量わずか: 受付中に 4 秒ごとに暗い赤で短く光る
+    if (battery::low() && (nowMs % 4000) < 150) color = Lamp::scale(kRed, 80);
   }
 
   g_lamp.fill(color);
@@ -334,13 +379,15 @@ void renderLamps(uint32_t nowMs) {
 }
 
 // 正解・不正解ボタンの内蔵 LED
-//   点灯: 判定待ち (回答者が決まった) / 点滅: 番号登録モード (押すと終了) / 消灯: それ以外
+//   点灯: 判定待ち (回答者が決まった) / 点滅: 結果表示中・番号登録モード (押すと次へ進む) / 消灯: 受付中
 void renderJudgeButtonLeds(uint32_t nowMs) {
   if (PIN_JUDGE_LED < 0) return;
   static int shownLevel = -1;
   int level = 0;
   if (g_registerMode) {
     level = (nowMs / 500) % 2 == 0 ? BUTTON_LED_LEVEL : 0;
+  } else if (g_state == RoundState::Result) {
+    level = ((nowMs - g_resultSinceMs) / 500) % 2 == 0 ? BUTTON_LED_LEVEL : 0;
   } else if (g_state == RoundState::Locked) {
     level = BUTTON_LED_LEVEL;
   }
@@ -375,8 +422,9 @@ void renderIdleDisplay(uint32_t nowMs) {
 void renderDisplay(uint32_t nowMs) {
   if (g_registerMode) {
     display::showRegister(g_registry.count() + 1);
-  } else if (g_state == RoundState::Locked) {
-    display::showWinner(g_winnerId);
+  } else if (g_state == RoundState::Locked ||
+             (g_state == RoundState::Result && g_winnerId != 0)) {
+    display::showWinner(g_winnerId);  // 結果表示中も、判定された子機の番号を出したままにする
   } else {
     renderIdleDisplay(nowMs);
   }
@@ -495,6 +543,7 @@ void loop() {
   battery::update(nowMs);
   if (battery::critical()) shutdownForLowBattery();
   audio::update();
+  updateEffect();
   renderLamps(nowMs);
   renderJudgeButtonLeds(nowMs);
   renderDisplay(nowMs);

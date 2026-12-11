@@ -7,7 +7,7 @@
 #pragma once
 
 #define FW_VERSION_MAJOR 1
-#define FW_VERSION_MINOR 1
+#define FW_VERSION_MINOR 2
 
 // ---------------------------------------------------------------------------
 //  無線 (ESP-NOW)
@@ -36,13 +36,13 @@
 #define ARBITRATION_WINDOW_MS 50
 #endif
 
-// 親機の判定ランプ (正解=赤 / 不正解=青) を点灯しておく時間 (ms)。
-// 0 にすると次に誰かがボタンを押すまで点灯し続ける。
-#ifndef JUDGE_LAMP_MS
-#define JUDGE_LAMP_MS 5000
+// 判定ボタンを押してから、次の判定ボタンを受け付けるまでの時間 (ms)。二度押しで結果がすぐ消えないようにする。
+// 判定のあとは、司会者がもう一度どちらかの判定ボタンを押すまで結果を表示し続ける (子機は押せない)
+#ifndef JUDGE_BUTTON_GUARD_MS
+#define JUDGE_BUTTON_GUARD_MS 500
 #endif
 
-// 判定の色 (0xRRGGBB)。親機のランプと、判定された子機の点滅に使う。ボタンの色 (正解=赤 / 不正解=青) に合わせている
+// 判定の色 (0xRRGGBB)。親機のランプと、判定された子機のランプに使う。ボタンの色 (正解=赤 / 不正解=青) に合わせている
 #ifndef CORRECT_COLOR
 #define CORRECT_COLOR 0xFF0000
 #endif
@@ -50,25 +50,49 @@
 #define INCORRECT_COLOR 0x0050FF
 #endif
 
-// 子機の回答ランプの色 (0xRRGGBB)
+// 回答権の色 (0xRRGGBB)。回答権を取った子機のランプと、回答中の親機のランプに使う
 #ifndef WINNER_COLOR
 #define WINNER_COLOR 0xFF7800
 #endif
 
-// ランプ全体の明るさ (0〜255)。7 連基板なら最大 (255) でも 5V で 0.4A 程度
+// ふだんの色 (0xRRGGBB)。親機は受付中、子機は回答権や判定の色を出していないときに、この色で光る。
+// 0 にすると、ふだんは消灯する
+#ifndef BASE_COLOR
+#define BASE_COLOR 0xFFFFFF
+#endif
+
+// 点滅の速さと長さ (ms)。親機と子機で同じ値を使うので、同じタイミングで点滅する
+//   回答権を取ったとき (回答権の色): BUZZ_BLINK_HALF_MS ごとに点灯と消灯を切り替えて BUZZ_BLINK_MS の間。そのあとは点灯
+//   判定したとき (判定の色): JUDGE_BLINK_HALF_MS ごとに点灯と消灯を切り替えて JUDGE_BLINK_MS の間。そのあとは点灯
+#ifndef BUZZ_BLINK_HALF_MS
+#define BUZZ_BLINK_HALF_MS 75
+#endif
+#ifndef BUZZ_BLINK_MS
+#define BUZZ_BLINK_MS 450
+#endif
+#ifndef JUDGE_BLINK_HALF_MS
+#define JUDGE_BLINK_HALF_MS 150
+#endif
+#ifndef JUDGE_BLINK_MS
+#define JUDGE_BLINK_MS 1200
+#endif
+
+// ランプ全体の明るさ (0〜255)。128 で半分。7 連基板なら最大 (255) でも 5V で 0.4A 程度
 #ifndef LAMP_BRIGHTNESS
-#define LAMP_BRIGHTNESS 255
+#define LAMP_BRIGHTNESS 128
 #endif
 
 // ボタン内蔵 LED の明るさ (0〜255)。下げると電池が長持ちする
-//   子機: 今押せるときに点灯 / 親機: 判定待ち (回答者が決まった) のときに点灯
+//   子機: 今押せるときに点灯 / 親機: 判定待ち (回答者が決まった) のときに点灯、結果表示中は点滅
+// 255 のときだけ点けっぱなしにする。255 より小さいと、LED を高速で点けたり消したりして暗くするので、
+// 近くを通るボタンの線に雑音が乗りやすくなる (子機が勝手に押されたようになる原因になりうる)
 #ifndef BUTTON_LED_LEVEL
 #define BUTTON_LED_LEVEL 255
 #endif
 
 // DFPlayer の音量 (0〜30)
 #ifndef AUDIO_VOLUME
-#define AUDIO_VOLUME 24
+#define AUDIO_VOLUME 8
 #endif
 
 // 親機のディスプレイ (TM1637 4桁7セグ) を使うか (1 = 使う)
@@ -192,7 +216,8 @@
 #define PRESS_RETRIES 4            // 押下パケットの再送回数
 #define PRESS_RETRY_MS 15          // 押下パケットの再送間隔
 #define EARLY_TOLERANCE_MS 5       // 受付開始より前の押下として捨てるまでの許容誤差
-#define DEBOUNCE_CONFIRM_US 4000   // 押されてからこの時間後にまだ押されていれば押下と判定
+#define DEBOUNCE_CONFIRM_US 4000   // 押されてからこの時間がたち、
+#define DEBOUNCE_HOLD_US 2000      // かつ押されている状態がこの時間続いて読めたら押下と判定 (一瞬の雑音を数えない)
 #define DEBOUNCE_GIVEUP_US 12000   // この時間までに押されている状態を確認できなければノイズとみなす
 #define RELEASE_STABLE_MS 30       // 離したと判定するまでの時間
 #define BUTTON_DEBOUNCE_MS 25      // 親機ボタンのチャタリング除去

@@ -97,6 +97,7 @@ void handleState(const RxPacket& rx) {
   s.seq = p.seq;
   s.round = p.round;
   s.locked = static_cast<proto::RoundState>(p.state) == proto::RoundState::Locked;
+  s.showingResult = static_cast<proto::RoundState>(p.state) == proto::RoundState::Result;
   s.registerMode = (p.flags & proto::kFlagRegisterMode) != 0;
   s.winnerId = p.winnerId;
   memcpy(s.winnerMac, p.winnerMac, 6);

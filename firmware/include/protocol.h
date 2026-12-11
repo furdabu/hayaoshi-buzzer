@@ -27,6 +27,8 @@ enum class MsgType : uint8_t {
 enum class RoundState : uint8_t {
   Open = 0,    // 受付中: 子機のボタンを受け付ける
   Locked = 1,  // 回答者決定: winner 以外は反応しない
+  Result = 2,  // 結果表示: 判定のあと、司会者が次の受付を始めるまで。子機のボタンは受け付けない
+               // (FW 1.2 から。1.1 までは判定のすぐあとに次のラウンドへ進んでいた)
 };
 
 enum class Result : uint8_t {
@@ -58,7 +60,7 @@ struct __attribute__((packed)) StatePacket {
   uint32_t bootId;       // 親機の起動ごとに変わる乱数 (再起動検出用)
   uint32_t seq;          // 送信ごとに +1
   int64_t masterTimeUs;  // 送信直前の親機時刻 (esp_timer_get_time)。子機の時刻同期に使う
-  uint16_t round;        // 正解/不正解でリセットされるたびに +1
+  uint16_t round;        // 次の受付を始めるたびに +1
   uint8_t state;         // RoundState
   uint8_t winnerId;      // 回答権を得た子機の番号 (0 = なし)
   uint8_t winnerMac[6];  // 回答権を得た子機の MAC

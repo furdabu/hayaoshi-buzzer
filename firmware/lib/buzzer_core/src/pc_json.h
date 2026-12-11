@@ -149,7 +149,10 @@ inline size_t state(char* buf, size_t cap, bool masterConnected, const StateTrac
     return l.finish();
   }
   const MasterState& s = t.state();
-  const char* phase = s.registerMode ? "register" : s.locked ? "locked" : "open";
+  const char* phase = s.registerMode    ? "register"
+                      : s.locked        ? "locked"
+                      : s.showingResult ? "result"
+                                        : "open";
   l.add("{\"type\":\"state\",\"master\":true,\"phase\":\"%s\",\"round\":%u,\"winner\":", phase,
         static_cast<unsigned>(s.round));
   if (s.locked) {
